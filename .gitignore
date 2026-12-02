@@ -15,14 +15,16 @@ venv/
 .venv.bak/
 .change/
 
-# Ignore environment and node modules
-node_modules/
-
 # Ignore all models
 app/models/*.pt
 
 # But allow zyn.pt
 !app/models/zyn.pt
+
+# Ignore environment and node modules
+.change/
+node_modules/
+__pycache__/
 
 # Ignore downloaded/processed images
 app/download/
@@ -53,6 +55,7 @@ frontend/build/
 *.db
 *.sqlite
 *.sqlite3
+
 
 # OS Specific
 .DS_Store
