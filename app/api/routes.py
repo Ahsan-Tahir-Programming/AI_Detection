@@ -25,13 +25,37 @@ router = APIRouter()
 
 @router.get("/", tags=["health"])
 async def root():
-    """Root endpoint"""
-    return {"message": "Main API is running"}
+    """Root endpoint verifying API availability."""
+    return {"message": "AI Detection API is running", "docs": "/docs"}
+
 
 @router.get("/health", response_model=HealthCheckResponse, tags=["health"])
 async def health_check():
-    """Health check endpoint for deployment monitoring"""
-    return {"status": "ok", "service": "AI Detection API"}
+    """Health check endpoint for container and deployment monitoring."""
+    return {"status": "ok", "service": "AI Detection API", "version": "1.0.0"}
+
+
+@router.get("/models", response_model=ModelsResponse, tags=["models"])
+async def list_models():
+    """Returns all discovered and loaded YOLO models in the system."""
+    try:
+        data = inference_service.get_available_models()
+        return data
+    except Exception as e:
+        logger.error(f"Error fetching models: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/analytics/stats", tags=["analytics"])
+async def get_analytics():
+    """Returns aggregated compliance and defect statistics across all historical audits."""
+    try:
+        stats = db.get_analytics_summary()
+        return {"success": True, "data": stats}
+    except Exception as e:
+        logger.error(f"Error computing analytics stats: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
+
 
 @router.post("/detect/", response_model=DetectionResponse, tags=["detection"])
 async def detect_from_url(request: DetectionRequest):
@@ -56,13 +80,56 @@ async def detect_from_url(request: DetectionRequest):
         )
         saved = db.save_detection(result)
         return saved
-
-    except HTTPException as e:
-        logger.error(f"HTTP Exception in /detect/: {e.detail}")
+    except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Unhandled Exception in /detect/: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.error(f"Unhandled error in /detect/: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Inference failure: {str(e)}")
+
+
+@router.post("/detect/upload", response_model=DetectionResponse, tags=["detection"])
+async def detect_from_upload(
+    file: UploadFile = File(..., description="Image file to analyze"),
+    modelname: str = Form(default="zyn", description="Model name (e.g., 'zyn')"),
+    project: str = Form(default="ai", description="Project name"),
+    routeId: str = Form(default="route_001", description="Route identifier"),
+    imageKey: str = Form(default="upload_img", description="Image key"),
+    categoryName: str = Form(default="general", description="Category name"),
+    visitDate: Optional[str] = Form(default=None, description="Visit date (YYYY-MM-DD)"),
+    confidence: Optional[float] = Form(default=None, description="Confidence threshold (0.01 - 1.0)"),
+    iou: Optional[float] = Form(default=None, description="IOU threshold (0.01 - 1.0)"),
+):
+    """Process detection request by directly uploading an image file."""
+    if file.content_type and not file.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail="Uploaded file must be a valid image format.")
+
+    logger.info(f"Incoming /detect/upload request for Route: {routeId} | Filename: {file.filename}")
+    try:
+        file_bytes = await file.read()
+        if not file_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+        visit_date_val = visitDate or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        result = await run_in_threadpool(
+            inference_service.process_uploaded_detection,
+            file_bytes,
+            modelname,
+            project,
+            imageKey,
+            routeId,
+            visit_date_val,
+            file.filename or "upload.jpg",
+            confidence,
+            iou,
+        )
+        saved = db.save_detection(result)
+        return saved
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Unhandled error in /detect/upload: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Upload inference failure: {str(e)}")
+
 
 @router.get("/detections/", response_model=PaginatedDetectionsResponse, tags=["detection"])
 async def list_detections(
@@ -77,7 +144,8 @@ async def list_detections(
         logger.error(f"Error fetching detections: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.delete('/detections/{request_id}', response_model=DeleteResponse, tags=["detection"])
+
+@router.delete("/detections/{request_id}", response_model=DeleteResponse, tags=["detection"])
 async def delete_detection(request_id: str):
     """Delete a detection record and its processed image by request ID."""
     try:
@@ -91,7 +159,8 @@ async def delete_detection(request_id: str):
         logger.error(f"Error deleting detection: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
-@router.get('/download-image/{filename}', tags=["download"])
+
+@router.get("/download-image/{filename}", tags=["download"])
 async def download_image(filename: str):
     """Download image file with Content-Disposition header and path-traversal prevention."""
     try:
